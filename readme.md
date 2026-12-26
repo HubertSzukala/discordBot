@@ -1,4 +1,4 @@
-# LigaBot
+# discordBot
 
 An asynchronous Discord bot built with Python (`discord.py` and `aiohttp`) that tracks friends' matches in **League of Legends** and **Counter-Strike 2 (FACEIT)**, posting clean, color-coded Discord Embeds to a single shared channel.
 
