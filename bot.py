@@ -1,22 +1,44 @@
+import os
 import urllib.parse
 import aiohttp
 import discord
 from discord.ext import tasks
+from dotenv import load_dotenv
 
-# Replace with your own credentials before running
-DISCORD_TOKEN = "YOUR_DISCORD_BOT_TOKEN"
-RIOT_API_KEY = "YOUR_RIOT_API_KEY"
-CHANNEL_ID = 123456789012345678
+load_dotenv()
 
-ACCOUNT_REGION = "europe"
-PLATFORM_REGION = "eun1"  # e.g. eun1, euw1
+# ==========================================
+# CONFIGURATION (loaded from .env / environment)
+# ==========================================
+DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")
+RIOT_API_KEY = os.getenv("RIOT_API_KEY")
+FACEIT_API_KEY = os.getenv("FACEIT_API_KEY")
+CHANNEL_ID = int(os.getenv("CHANNEL_ID", "0"))
 
-PLAYERS_TO_TRACK = [
+ACCOUNT_REGION = os.getenv("ACCOUNT_REGION", "europe")
+PLATFORM_REGION = os.getenv("PLATFORM_REGION", "eun1")
+
+# League of Legends players: (GameName, TagLine)
+LOL_PLAYERS_TO_TRACK = [
     ("PlayerOne", "EUNE"),
     ("PlayerTwo", "EUNE"),
-    ("PlayerThree", "EUNE"),
 ]
 
+# FACEIT (CS2) nicknames
+FACEIT_PLAYERS_TO_TRACK = [
+    "Nick1",
+    "Nick2",
+]
+
+# Embed colors
+COLOR_START = 0x3498DB   # Blue
+COLOR_WIN = 0x2ECC71     # Green
+COLOR_LOSS = 0xE74C3C    # Red
+COLOR_REMAKE = 0xF1C40F  # Yellow
+
+# ==========================================
+# LEAGUE OF LEGENDS CONSTANTS & CACHES
+# ==========================================
 QUEUE_TYPES = {
     400: "Normal Draft",
     420: "Ranked Solo/Duo",
@@ -25,6 +47,7 @@ QUEUE_TYPES = {
     450: "ARAM",
     490: "Quickplay",
     1700: "Arena",
+    2400: "ARAM Mayhem",
 }
 
 SOLO_DUO_QUEUE_ID = 420
@@ -49,22 +72,27 @@ RANK_VALUES = {
     "I": 300,
 }
 
-# Embed colors
-COLOR_START = 0x3498DB   # Blue
-COLOR_WIN = 0x2ECC71     # Green
-COLOR_LOSS = 0xE74C3C    # Red
-COLOR_REMAKE = 0xF1C40F  # Yellow
+puuid_cache = {}
+champion_map = {}         # {championId: {"name": "Lee Sin", "id": "LeeSin"}}
+ddragon_version = None
+active_lol_matches = {}   # Grouped by game_id
 
+# ==========================================
+# FACEIT CACHES
+# ==========================================
+faceit_player_cache = {}  # {nickname: {"player_id", "nickname", "elo", "level", "avatar"}}
+faceit_last_match = {}    # {player_id: last_processed_finished_match_id}
+
+# ==========================================
+# DISCORD CLIENT
+# ==========================================
 intents = discord.Intents.default()
 client = discord.Client(intents=intents)
 
-puuid_cache = {}
-champion_map = {}       # {championId: {"name": "Lee Sin", "id": "LeeSin"}}
-ddragon_version = None
-# Group active games by game_id so duo/flex stacks only trigger one message
-active_matches = {}
 
-
+# ==========================================
+# LEAGUE OF LEGENDS HELPERS
+# ==========================================
 def rank_to_total_lp(tier, rank, lp):
   if tier in ("MASTER", "GRANDMASTER", "CHALLENGER"):
     return TIER_VALUES[tier] + lp
@@ -114,10 +142,10 @@ async def load_champions(session):
     for champ in data.values():
       champion_map[int(champ["key"])] = {
           "name": champ["name"],
-          "id": champ["id"],  # Used for Data Dragon icon filenames (e.g. "MonkeyKing")
+          "id": champ["id"],
       }
 
-  print(f"Loaded {len(champion_map)} champions (patch {ddragon_version})")
+  print(f"[LoL] Loaded {len(champion_map)} champions (patch {ddragon_version})")
 
 
 async def get_puuid(session, game_name, tag_line):
@@ -130,7 +158,7 @@ async def get_puuid(session, game_name, tag_line):
     if resp.status == 200:
       return (await resp.json()).get("puuid")
     if resp.status == 403:
-      print("403: Riot API key is invalid or expired.")
+      print("[LoL] 403: Riot API key is invalid or expired.")
     return None
 
 
@@ -142,8 +170,7 @@ async def get_solo_duo_rank(session, puuid):
     if resp.status != 200:
       return None
 
-    entries = await resp.json()
-    for entry in entries:
+    for entry in await resp.json():
       if entry.get("queueType") == "RANKED_SOLO_5x5":
         return {
             "tier": entry.get("tier"),
@@ -153,7 +180,7 @@ async def get_solo_duo_rank(session, puuid):
     return None
 
 
-async def get_active_game(session, puuid):
+async def get_active_lol_game(session, puuid):
   url = f"https://{PLATFORM_REGION}.api.riotgames.com/lol/spectator/v5/active-games/by-summoner/{puuid}"
   headers = {"X-Riot-Token": RIOT_API_KEY}
 
@@ -163,13 +190,14 @@ async def get_active_game(session, puuid):
     return None
 
 
-async def get_match_results(session, match_id, target_puuids):
+async def get_lol_match_results(session, match_id, target_puuids):
   full_match_id = f"{PLATFORM_REGION.upper()}_{match_id}"
   url = f"https://{ACCOUNT_REGION}.api.riotgames.com/lol/match/v5/matches/{full_match_id}"
   headers = {"X-Riot-Token": RIOT_API_KEY}
 
   async with session.get(url, headers=headers) as resp:
     if resp.status != 200:
+      print(f"[LoL] MATCH-V5 error {resp.status} for {full_match_id}")
       return None
 
     data = await resp.json()
@@ -200,6 +228,53 @@ async def get_match_results(session, match_id, target_puuids):
     }
 
 
+# ==========================================
+# FACEIT HELPERS (Official Data API v4)
+# ==========================================
+async def faceit_get(session, url):
+  headers = {"Authorization": f"Bearer {FACEIT_API_KEY}"}
+  async with session.get(url, headers=headers) as resp:
+    if resp.status == 200:
+      return await resp.json()
+    if resp.status == 401:
+      print("[FACEIT] 401: FACEIT API key is invalid.")
+    else:
+      print(f"[FACEIT] API error {resp.status}: {url}")
+    return None
+
+
+async def get_faceit_player(session, nickname):
+  encoded_nick = urllib.parse.quote(nickname)
+  url = f"https://open.faceit.com/data/v4/players?nickname={encoded_nick}"
+  data = await faceit_get(session, url)
+  if not data:
+    return None
+
+  cs2_info = data.get("games", {}).get("cs2", {})
+  return {
+      "player_id": data.get("player_id"),
+      "nickname": data.get("nickname"),
+      "elo": cs2_info.get("faceit_elo", 0),
+      "level": cs2_info.get("skill_level", 0),
+      "avatar": data.get("avatar"),
+  }
+
+
+async def get_faceit_latest_match(session, player_id):
+  url = f"https://open.faceit.com/data/v4/players/{player_id}/history?game=cs2&limit=1"
+  data = await faceit_get(session, url)
+  items = (data or {}).get("items", [])
+  return items[0] if items else None
+
+
+async def get_faceit_match_stats(session, match_id):
+  url = f"https://open.faceit.com/data/v4/matches/{match_id}/stats"
+  return await faceit_get(session, url)
+
+
+# ==========================================
+# LOOP 1: LEAGUE OF LEGENDS
+# ==========================================
 @tasks.loop(seconds=60)
 async def check_lol_matches():
   channel = client.get_channel(CHANNEL_ID)
@@ -212,7 +287,7 @@ async def check_lol_matches():
 
     current_games = {}
 
-    for game_name, tag_line in PLAYERS_TO_TRACK:
+    for game_name, tag_line in LOL_PLAYERS_TO_TRACK:
       player_key = f"{game_name}#{tag_line}"
 
       if player_key not in puuid_cache:
@@ -222,7 +297,7 @@ async def check_lol_matches():
         puuid_cache[player_key] = puuid
 
       puuid = puuid_cache[player_key]
-      game_data = await get_active_game(session, puuid)
+      game_data = await get_active_lol_game(session, puuid)
       if not game_data:
         continue
 
@@ -257,23 +332,23 @@ async def check_lol_matches():
           "rank_before": None,
       }
 
-    # --- 1. START MATCH EMBEDS ---
+    # --- Start Match Embeds ---
     for game_id, info in current_games.items():
-      if game_id in active_matches:
+      if game_id in active_lol_matches:
         continue
 
       if info["queue_id"] == SOLO_DUO_QUEUE_ID:
         for puuid, p_data in info["players"].items():
           p_data["rank_before"] = await get_solo_duo_rank(session, puuid)
 
-      active_matches[game_id] = info
+      active_lol_matches[game_id] = info
       players = info["players"]
       mode = info["mode"]
 
       if len(players) == 1:
         p = next(iter(players.values()))
         embed = discord.Embed(
-            title=f"🎮 {p['name']} just started a match",
+            title=f"🎮 [LoL] {p['name']} just started a match",
             description=f"**Mode:** {mode}",
             color=COLOR_START,
         )
@@ -288,7 +363,9 @@ async def check_lol_matches():
         for idx, p in enumerate(players.values()):
           embed = discord.Embed(
               title=(
-                  f"🎮 {names} started a match together" if idx == 0 else None
+                  f"🎮 [LoL] {names} started a match together"
+                  if idx == 0
+                  else None
               ),
               description=(
                   f"**Mode:** {mode} ({len(players)} players)"
@@ -305,17 +382,30 @@ async def check_lol_matches():
 
         await channel.send(embeds=embeds)
 
-    # --- 2. END MATCH EMBEDS ---
-    finished_ids = [gid for gid in active_matches if gid not in current_games]
+    # --- End Match Embeds ---
+    finished_ids = [gid for gid in active_lol_matches if gid not in current_games]
 
     for game_id in finished_ids:
-      match_info = active_matches[game_id]
+      match_info = active_lol_matches[game_id]
       players = match_info["players"]
       target_puuids = set(players.keys())
 
-      match_data = await get_match_results(session, game_id, target_puuids)
+      match_data = await get_lol_match_results(session, game_id, target_puuids)
       if not match_data or not match_data["players"]:
-        continue  # Riot API sometimes takes a moment to index finished games
+        match_info["attempts"] = match_info.get("attempts", 0) + 1
+        if match_info["attempts"] >= 5:
+          names = ", ".join(p["name"] for p in players.values())
+          embed = discord.Embed(
+              title=f"🏁 [LoL] Match ended — {names}",
+              description=(
+                  f"**Mode:** {match_info['mode']}\n"
+                  "*Riot API did not return match results.*"
+              ),
+              color=COLOR_START,
+          )
+          await channel.send(embed=embed)
+          del active_lol_matches[game_id]
+        continue
 
       mode = match_info["mode"]
       is_remake = match_data["is_remake"]
@@ -336,11 +426,11 @@ async def check_lol_matches():
 
       if is_remake:
         color = COLOR_REMAKE
-        title_prefix = "🔄 REMAKE"
+        title_prefix = "🔄 [LoL] REMAKE"
       else:
         first_res = next(iter(results.values()))
         color = COLOR_WIN if first_res["win"] else COLOR_LOSS
-        title_prefix = "🏆 VICTORY" if first_res["win"] else "💀 DEFEAT"
+        title_prefix = "🏆 [LoL] VICTORY" if first_res["win"] else "💀 [LoL] DEFEAT"
 
       if len(players) == 1:
         puuid = next(iter(target_puuids))
@@ -398,7 +488,152 @@ async def check_lol_matches():
         if embeds:
           await channel.send(embeds=embeds)
 
-      del active_matches[game_id]
+      del active_lol_matches[game_id]
+
+
+# ==========================================
+# LOOP 2: FACEIT (CS2) — FINISHED MATCHES
+# ==========================================
+@tasks.loop(seconds=60)
+async def check_faceit_matches():
+  channel = client.get_channel(CHANNEL_ID)
+  if not channel:
+    return
+
+  async with aiohttp.ClientSession() as session:
+    new_matches = {}
+
+    for nickname in FACEIT_PLAYERS_TO_TRACK:
+      if nickname not in faceit_player_cache:
+        player = await get_faceit_player(session, nickname)
+        if not player:
+          continue
+        faceit_player_cache[nickname] = player
+        last = await get_faceit_latest_match(session, player["player_id"])
+        if last:
+          faceit_last_match[player["player_id"]] = last.get("match_id")
+        print(
+            f"[FACEIT] Tracking {player['nickname']} "
+            f"(lvl {player['level']}, {player['elo']} ELO)"
+        )
+        continue
+
+      cached = faceit_player_cache[nickname]
+      player_id = cached["player_id"]
+
+      latest = await get_faceit_latest_match(session, player_id)
+      if not latest:
+        continue
+
+      match_id = latest.get("match_id")
+      if not match_id or match_id == faceit_last_match.get(player_id):
+        continue
+
+      faceit_last_match[player_id] = match_id
+      old_elo = cached["elo"]
+
+      updated_player = await get_faceit_player(session, nickname)
+      if updated_player:
+        new_elo = updated_player["elo"]
+        new_level = updated_player["level"]
+        elo_diff = new_elo - old_elo
+        avatar = updated_player.get("avatar") or cached.get("avatar")
+        faceit_player_cache[nickname] = updated_player
+      else:
+        new_elo, new_level, elo_diff = old_elo, cached["level"], 0
+        avatar = cached.get("avatar")
+
+      if match_id not in new_matches:
+        new_matches[match_id] = {}
+
+      new_matches[match_id][player_id] = {
+          "nickname": cached["nickname"],
+          "elo_diff": elo_diff,
+          "new_elo": new_elo,
+          "new_level": new_level,
+          "avatar": avatar,
+      }
+
+    for match_id, players in new_matches.items():
+      stats_data = await get_faceit_match_stats(session, match_id)
+      map_name = "Unknown"
+      score_str = "-"
+      winner_team = None
+      player_stats_map = {}
+
+      if stats_data and stats_data.get("rounds"):
+        round_data = stats_data["rounds"][0]
+        round_stats = round_data.get("round_stats", {})
+        map_name = round_stats.get("Map", "Unknown")
+        score_str = round_stats.get("Score", "-")
+        winner_team = round_stats.get("Winner")
+
+        for team in round_data.get("teams", []):
+          team_id = team.get("team_id")
+          for p in team.get("players", []):
+            pid = p.get("player_id")
+            if pid in players:
+              ps = p.get("player_stats", {})
+              player_stats_map[pid] = {
+                  "kda": f"{ps.get('Kills', 0)}/{ps.get('Deaths', 0)}/{ps.get('Assists', 0)}",
+                  "won": (team_id == winner_team),
+              }
+
+      first_pid = next(iter(players.keys()))
+      first_won = player_stats_map.get(first_pid, {}).get("won", False)
+      color = COLOR_WIN if first_won else COLOR_LOSS
+      title_prefix = "🏆 [CS2] VICTORY" if first_won else "💀 [CS2] DEFEAT"
+
+      if len(players) == 1:
+        p_info = players[first_pid]
+        p_stats = player_stats_map.get(first_pid, {"kda": "-"})
+        sign = "+" if p_info["elo_diff"] >= 0 else ""
+
+        embed = discord.Embed(
+            title=f"{title_prefix} — {p_info['nickname']}",
+            description=f"**Map:** {map_name} • **Score:** {score_str}",
+            color=color,
+        )
+        embed.add_field(name="K/D/A", value=p_stats["kda"], inline=True)
+        embed.add_field(
+            name="ELO",
+            value=f"{sign}{p_info['elo_diff']} ELO (**{p_info['new_elo']}** • lvl {p_info['new_level']})",
+            inline=True,
+        )
+        if p_info.get("avatar"):
+          embed.set_thumbnail(url=p_info["avatar"])
+        await channel.send(embed=embed)
+      else:
+        embeds = []
+        names = ", ".join(p["nickname"] for p in players.values())
+
+        for idx, (pid, p_info) in enumerate(players.items()):
+          p_stats = player_stats_map.get(pid, {"kda": "-"})
+          sign = "+" if p_info["elo_diff"] >= 0 else ""
+
+          embed = discord.Embed(
+              title=f"{title_prefix} — {names}" if idx == 0 else None,
+              description=(
+                  f"**Map:** {map_name} • **Score:** {score_str}"
+                  if idx == 0
+                  else None
+              ),
+              color=color,
+          )
+          embed.add_field(
+              name=p_info["nickname"],
+              value=(
+                  f"**K/D/A:** {p_stats['kda']}\n"
+                  f"**ELO:** {sign}{p_info['elo_diff']} ELO (**{p_info['new_elo']}** • lvl {p_info['new_level']})"
+              ),
+              inline=True,
+          )
+          if p_info.get("avatar"):
+            embed.set_thumbnail(url=p_info["avatar"])
+          embeds.append(embed)
+
+        if embeds:
+          await channel.send(embeds=embeds)
 
 
 @client.event
@@ -406,6 +641,11 @@ async def on_ready():
   print(f"Logged in as {client.user}")
   if not check_lol_matches.is_running():
     check_lol_matches.start()
+  if not check_faceit_matches.is_running():
+    check_faceit_matches.start()
 
 
-client.run(DISCORD_TOKEN)
+if __name__ == "__main__":
+  if not DISCORD_TOKEN or not RIOT_API_KEY or not FACEIT_API_KEY or not CHANNEL_ID:
+    raise ValueError("Missing required environment variables. Check your .env file.")
+  client.run(DISCORD_TOKEN)
