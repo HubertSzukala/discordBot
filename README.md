@@ -1,31 +1,41 @@
 # LigaBot
 
-A lightweight Discord bot written in Python that monitors a list of League of Legends players using the Riot Games API. It posts a notification when someone starts a match, groups friends playing together into a single message, and follows up with the final score and Solo/Duo LP changes once the game wraps up.
+An asynchronous Discord bot built with Python (`discord.py` and `aiohttp`) that tracks friends' matches in **League of Legends** and **Counter-Strike 2 (FACEIT)**, posting clean, color-coded Discord Embeds to a single shared channel.
 
-## How it works
+---
 
-The bot runs a background task (`discord.ext.tasks`) every 60 seconds and coordinates a few different Riot API endpoints plus Data Dragon:
+## Features
 
-1. **Champion mapping (Data Dragon)**  
-   On startup, the bot fetches the latest League of Legends patch version and champion list from Riot's Data Dragon CDN. This lets it translate numeric `championId` values returned by the spectator endpoint into readable champion names.
+### League of Legends (`[LoL]`)
+- **Live Match Start Alerts** — Detects when a tracked player enters a game via `SPECTATOR-V5`, displaying the game mode and champion thumbnail (loaded dynamically from Data Dragon).
+- **End-of-Match Summaries** — Posts victory, defeat, or remake results with KDA, match duration, and champion icons via `MATCH-V5`.
+- **Solo/Duo LP Tracking** — Calculates LP gains/losses and detects rank promotions or demotions via `LEAGUE-V4`.
+- **Smart Stack Grouping** — When two or more tracked players queue together (Duo, Flex, ARAM), they are grouped into a single Discord message with separate champion thumbnails.
+- **Rotating Mode Support** — Includes custom queue mappings (such as `ARAM Mayhem`, Queue `2400`) and a retry limit for `MATCH-V5` so the bot does not stall on delayed or unsupported event modes.
 
-2. **Player lookup (`ACCOUNT-V1`)**  
-   Each tracked player in `PLAYERS_TO_TRACK` is defined by their Riot ID (`GameName`, `TagLine`). The bot converts this to a unique `puuid` once and caches it in memory so it doesn't waste API requests on every cycle.
+### Counter-Strike 2 — FACEIT (`[CS2]`)
+- **Official Data API v4 Integration** — Tracks finished matches via `/players`, `/history?game=cs2`, and `/matches/{id}/stats`.
+- **Detailed Match Summary** — Displays the map name, final score, K/D/A, ELO gain/loss, current ELO, and FACEIT skill level along with player avatars.
+- **Party Grouping** — Tracked players participating in the same FACEIT match (`match_id`) are grouped into a single message.
 
-3. **Active match detection & grouping (`SPECTATOR-V5`)**  
-   Every minute, the bot checks whether each tracked `puuid` is currently in an active game. Active games are grouped by their `gameId`:
-   - If a player is solo, the bot sends a single-player start message with the queue type and champion.
-   - If multiple tracked players share the same `gameId` (duo, trio, or 5-stack flex), they are grouped into one notification listing everyone's name and champion.
+### Embed Color Coding
+| Event | Hex Color | Description |
+|---|---|---|
+| Match Started | `#3498DB` (Blue) | Player(s) entered a LoL game |
+| Victory | `#2ECC71` (Green) | Match won (LoL / CS2) |
+| Defeat | `#E74C3C` (Red) | Match lost (LoL / CS2) |
+| Remake | `#F1C40F` (Yellow) | Early surrender or game under 5 minutes (LoL) |
 
-4. **Solo/Duo LP snapshot (`LEAGUE-V4`)**  
-   When a new match is detected specifically in Ranked Solo/Duo (`queueId == 420`), the bot queries `LEAGUE-V4` and stores each player's current tier, division, and LP as a baseline.
+---
 
-5. **Post-game summary (`MATCH-V5`)**  
-   Once a tracked `gameId` disappears from the spectator endpoint, the bot assumes the match has ended and queries `MATCH-V5` for the final outcome (win/loss) and KDA. If the API hasn't indexed the finished match yet, it retries on the next 60-second cycle. For Ranked Solo/Duo games, it also fetches the updated rank from `LEAGUE-V4` and calculates the exact LP difference—handling promotions and demotions across tiers/divisions automatically.
+## Prerequisites
 
-## Setup
+- **Python 3.10+**
+- **Discord Bot Token** from the [Discord Developer Portal](https://discord.com/developers/applications)
+  - Ensure the bot has **Send Messages** and **Embed Links** permissions in the target channel.
+- **Riot Games API Key** from the [Riot Developer Portal](https://developer.riotgames.com/)
+  - *Note:* Development keys expire every 24 hours.
+- **FACEIT Server-side API Key** from [FACEIT for Developers](https://developers.faceit.com/)
+  - Must be a **Server-side** key (Client-side keys are not supported).
 
-### 1. Install dependencies
-Make sure you have Python 3.8+ installed, then run:
-```bash
-pip install discord.py aiohttp
+---
