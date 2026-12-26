@@ -39,3 +39,43 @@ An asynchronous Discord bot built with Python (`discord.py` and `aiohttp`) that 
   - Must be a **Server-side** key (Client-side keys are not supported).
 
 ---
+
+## Step-by-Step Setup Tutorial
+
+### Step 1: Create the Discord Bot and Get Its Token
+1. Go to the [Discord Developer Portal](https://discord.com/developers/applications) and click **New Application**.
+2. Give it a name (e.g., `LigaBot`) and confirm.
+3. Open the **Bot** tab on the left menu.
+4. Click **Reset Token** (or **View Token**), copy the generated token, and save it safely — you will need it for `DISCORD_TOKEN` in `bot.py`.
+5. Scroll down to **Privileged Gateway Intents** — default intents are enough for this bot (no extra toggles required).
+
+### Step 2: Invite the Bot to Your Discord Server
+1. Go to **OAuth2** -> **URL Generator** in the left menu.
+2. Under **Scopes**, check `bot`.
+3. Under **Bot Permissions**, check:
+   - `View Channels`
+   - `Send Messages`
+   - `Embed Links`
+4. Copy the generated URL at the bottom, open it in your browser, select your server, and authorize the bot.
+
+### Step 3: Get the Target Discord Channel ID
+1. In Discord, open **User Settings** -> **Advanced** and enable **Developer Mode**.
+2. Right-click the text channel where you want the bot to post match alerts.
+3. Click **Copy Channel ID** — you will paste this number into `CHANNEL_ID` in `bot.py` (as an integer, without quotes).
+
+### Step 4: Get Your Riot Games API Key
+1. Go to the [Riot Developer Portal](https://developer.riotgames.com/) and sign in with your Riot account.
+2. Copy your **Development API Key** (or apply for a Personal API Key if you want to avoid 24-hour expiration).
+3. *Note:* Development API Keys expire every **24 hours** and must be regenerated when the bot logs `403: Riot API key is invalid or expired`.
+
+### Step 5: Get Your FACEIT Server-Side API Key
+1. Go to [FACEIT for Developers](https://developers.faceit.com/) and sign in.
+2. Create a new application in your dashboard.
+3. Navigate to the **API Keys** tab and generate a **Server-side** key (Client-side keys will return `401` and are not supported).
+4. Copy the key for `FACEIT_API_KEY` in `bot.py`.
+
+### Step 6: Clone the Repository and Install Dependencies
+1. Clone this repository and open its folder:
+   ```bash
+   git clone [https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git](https://github.com/YOUR_USERNAME/YOUR_REPO_NAME.git)
+   cd YOUR_REPO_NAME
